@@ -38,6 +38,7 @@ code { font-family: monospace; color: #660099; }
   <li><a href="#enable">Enabling a native plugin (<code>ore.ini</code> / <code>sider.ini</code>)</a></li>
   <li><a href="#exports">Required DLL exports &amp; lifecycle</a></li>
   <li><a href="#api">Host API table (<code>OreHostApi</code> v2)</a></li>
+  <li><a href="#extensions">Built-in v1 extensions (<code>query_extension</code>)</a></li>
   <li><a href="#c-example">Quickstart: C / C++</a></li>
   <li><a href="#rust-example">Quickstart: Rust</a></li>
   <li><a href="#tips">Usage notes &amp; best practices</a></li>
@@ -96,6 +97,15 @@ plugin.module = "my_plugin.dll"
 </table>
 
 <p>The <code>OreHostApi*</code> pointer passed to <code>ore_plugin_init</code> stays valid until Ore shuts down.</p>
+
+<div class="note" style="margin-top: 0.8em;">
+  <b>Host Safety Guarantees:</b> Ore enforces <b>range overlap detection</b> across all
+  detours, mid-hooks, call-site hooks, and tracked byte patches (overlapping sites are rejected
+  with a warning before patching). If <code>ore_plugin_init</code> returns <code>0</code> or panics
+  after installing partial hooks or patches, Ore automatically rolls back every resource owned by
+  that plugin in reverse order before calling <code>FreeLibrary</code>. Any remaining hooks or
+  patches are also cleaned up on shutdown.
+</div>
 
 <a class="top" href="#">Top</a>
 <a name="api">
@@ -169,7 +179,7 @@ plugin.module = "my_plugin.dll"
 <tr>
   <td><code>hook_remove</code></td>
   <td><code>uint8_t (*)(uint64_t handle)</code></td>
-  <td>Restore the original bytes for a handle returned by <code>hook_install</code>. Returns non-zero on success.</td>
+  <td>Restore the original bytes for any handle returned by <code>hook_install</code> or <code>ore.hooks.v1</code>. Returns non-zero on success.</td>
 </tr>
 <tr>
   <td><code>bp_resolve</code></td>
@@ -189,13 +199,71 @@ plugin.module = "my_plugin.dll"
 <tr>
   <td><code>query_extension</code></td>
   <td><code>uint8_t (*)(const uint8_t *name_utf8, size_t name_len, const void **out_ptr, size_t *out_size)</code></td>
-  <td>Look up an optional named extension table by UTF-8 name. Returns non-zero and populates <code>*out_ptr</code> / <code>*out_size</code> when supported, or <code>0</code> otherwise.</td>
+  <td>Look up a versioned extension table by UTF-8 name (see <a href="#extensions">Section 4</a>). Returns non-zero and populates <code>*out_ptr</code> / <code>*out_size</code> when supported, or <code>0</code> otherwise.</td>
 </tr>
 </table>
 
 <a class="top" href="#">Top</a>
+<a name="extensions">
+<h3>4. Built-in v1 extensions (<code>query_extension</code>)</h3>
+</a>
+
+<p>Optional capabilities are exposed through <code>query_extension</code> without breaking
+<code>ORE_PLUGIN_ABI_VERSION = 2</code>. Every extension table begins with <code>uint32_t struct_size</code>;
+validate both <code>out_size &gt;= sizeof(ExtTable)</code> and <code>ext-&gt;struct_size &gt;= sizeof(ExtTable)</code>
+(or use the typed <code>HostRef</code> methods in Rust).</p>
+
+<table>
+<tr><th>Extension ID</th><th>C Struct / Rust Wrapper</th><th>Members &amp; Behavior</th></tr>
+<tr>
+  <td><code>"ore.hooks.v1"</code><br><code>ORE_EXT_HOOKS_V1</code></td>
+  <td><code>OreHooksExtV1</code><br><code>host.hooks_v1()</code></td>
+  <td>
+    <ul>
+      <li><code>midhook_install(site_addr, cb, user_data, flags)</code> &mdash; 5-byte-minimum near <code>E9 rel32</code> mid-function hook. Saves <code>XMM0&ndash;15</code>, GPRs, <code>RFLAGS</code>, <code>RSP</code>, and synthetic <code>RIP</code> into <code>OreMidContext</code> (416 bytes, 16-byte aligned). Pass <code>ORE_MIDHOOK_SKIP_STOLEN</code> (or set <code>ctx-&gt;flags |= ORE_MIDCTX_SKIP_STOLEN</code> inside the callback) to skip stolen instructions and resume at <code>ctx-&gt;rip</code>.</li>
+      <li><code>callsite_hook_install(call_insn_addr, detour_fn, out_orig_target)</code> &mdash; redirects a single 5-byte <code>E8 rel32</code> instruction via a shared near relay without touching adjacent bytes, returning the original call target.</li>
+      <li><code>patch_install(addr, bytes, len)</code> &mdash; applies a tracked, overlap-checked, reversible patch inside a suspend-all thread window.</li>
+      <li><code>alloc_near(anchor, size, executable)</code> / <code>free_near(addr)</code> &mdash; shared <code>&plusmn;2 GiB</code> near slab pool.</li>
+      <li><code>remove(handle)</code> &mdash; uninstalls any detour, mid-hook, call-site hook, or patch handle.</li>
+    </ul>
+  </td>
+</tr>
+<tr>
+  <td><code>"ore.scan.v1"</code><br><code>ORE_EXT_SCAN_V1</code></td>
+  <td><code>OreScanExtV1</code><br><code>host.scan_v1()</code></td>
+  <td>
+    <ul>
+      <li><code>pattern_scan_next(pattern, mask, len, after_addr)</code> &mdash; cursor scan across committed executable sections strictly after <code>after_addr</code> (<code>0</code> = from start).</li>
+      <li><code>pattern_scan_unique(pattern, mask, len, out_addr)</code> &mdash; returns <code>ORE_SCAN_NOT_FOUND</code> (<code>0</code>), <code>ORE_SCAN_UNIQUE</code> (<code>1</code>), or <code>ORE_SCAN_AMBIGUOUS</code> (<code>2</code>) and writes the first match address into <code>*out_addr</code> when found.</li>
+    </ul>
+  </td>
+</tr>
+<tr>
+  <td><code>"ore.config.v1"</code><br><code>ORE_EXT_CONFIG_V1</code></td>
+  <td><code>OreConfigExtV1</code><br><code>host.config_v1()</code></td>
+  <td>
+    <ul>
+      <li><code>get_plugin_dir(addr_in_module, out_buf, out_cap, out_written)</code> &mdash; resolves the UTF-8 directory containing the plugin DLL. Pass <code>addr_in_module = NULL</code> (<code>0</code> in Rust) inside <code>ore_plugin_init</code> to get the initializing DLL's directory, or pass any symbol address in your DLL at any time.</li>
+      <li><code>read_ini_str(ini_path, len, section, len, key, len, out_buf, cap, written)</code> &mdash; reads string key using Ore's quote-stripping INI parser.</li>
+      <li><code>read_ini_bool(ini_path, len, section, len, key, len, default_val)</code> &mdash; parses <code>1/true/yes/on</code> vs <code>0/false/no/off</code>.</li>
+      <li><code>read_ini_i64(ini_path, len, section, len, key, len, default_val)</code> &mdash; parses decimal or <code>0x</code> hex integers.</li>
+    </ul>
+  </td>
+</tr>
+</table>
+
+<div class="note" style="margin-top: 0.8em;">
+  <b>Plugin INI Location Rule:</b> Because <code>plugin.module</code> supports arbitrary user-chosen paths
+  (inside <code>plugins\</code>, <code>&lt;sider_dir&gt;\</code>, or anywhere via an absolute path), Ore
+  never assumes INI files live under <code>plugins\</code> or <code>&lt;sider_dir&gt;\</code>. Relative INI
+  paths passed to <code>ore.config.v1</code> resolve <b>strictly relative to the plugin DLL's own directory</b>,
+  and <code>get_plugin_dir</code> lets plugins query their DLL directory directly &mdash; keeping each
+  plugin DLL and its <code>.ini</code> side-by-side in the same folder with zero ambiguity.
+</div>
+
+<a class="top" href="#">Top</a>
 <a name="c-example">
-<h3>4. Quickstart: C / C++</h3>
+<h3>5. Quickstart: C / C++</h3>
 </a>
 
 <pre>#include "ore_plugin.h"
@@ -260,7 +328,7 @@ __declspec(dllexport) void ore_plugin_shutdown(void) {
 
 <a class="top" href="#">Top</a>
 <a name="rust-example">
-<h3>5. Quickstart: Rust</h3>
+<h3>6. Quickstart: Rust</h3>
 </a>
 
 <p><code>Cargo.toml</code>:</p>
@@ -277,12 +345,20 @@ ore-plugin-abi = { git = "https://github.com/Grand-PES/ore-plugin-abi.git", bran
 </pre>
 
 <p><code>src/lib.rs</code>:</p>
-<pre>use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use ore_plugin_abi::{ORE_PLUGIN_ABI_VERSION, OreHostApi, sdk::HostRef};
+<pre>use core::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use ore_plugin_abi::{
+    ORE_MIDHOOK_NONE, ORE_PLUGIN_ABI_VERSION, OreHostApi, OreMidContext,
+    sdk::GlobalHost,
+};
 
-static HOST: AtomicPtr&lt;OreHostApi&gt; = AtomicPtr::new(std::ptr::null_mut());
-static HOOK_HANDLE: AtomicU64 = AtomicU64::new(0);
-static ORIG_FN: AtomicU64 = AtomicU64::new(0);
+static HOST: GlobalHost = GlobalHost::new();
+static MID_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" fn on_mid_site(ctx: *mut OreMidContext, _user_data: *mut c_void) {
+    let _c = unsafe { &amp;mut *ctx };
+    // Inspect or mutate registers (`c.rcx`, `c.rax`, `c.xmm`, `c.rip`, `c.flags`).
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ore_plugin_abi_version() -&gt; u32 {
@@ -290,44 +366,65 @@ pub extern "C" fn ore_plugin_abi_version() -&gt; u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ore_plugin_init(host: *const OreHostApi) -&gt; u8 {
-    let Some(h) = (unsafe { HostRef::from_raw(host) }) else {
+pub unsafe extern "C" fn ore_plugin_init(host_ptr: *const OreHostApi) -&gt; u8 {
+    let Some(h) = (unsafe { HOST.store(host_ptr) }) else {
         return 0;
     };
-    HOST.store(host as *mut OreHostApi, Ordering::Release);
+
+    // Read config strictly from `my_plugin.ini` in the same folder as this DLL.
+    if let Some(cfg) = h.config_v1() {
+        let enabled = cfg.read_ini_bool("my_plugin.ini", "my_plugin", "enabled", true);
+        if !enabled {
+            return 1;
+        }
+    }
+
+    if let Some(hooks) = h.hooks_v1() {
+        let _ = hooks; // install midhooks / callsite hooks / patches
+    }
     h.log_info("my_plugin: loaded");
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ore_plugin_shutdown() {
-    let ptr = HOST.swap(std::ptr::null_mut(), Ordering::AcqRel) as *const OreHostApi;
-    if let Some(h) = (unsafe { HostRef::from_raw(ptr) }) {
-        let handle = HOOK_HANDLE.swap(0, Ordering::AcqRel);
+    if let Some(h) = HOST.clear() {
+        let handle = MID_HANDLE.swap(0, Ordering::AcqRel);
         if handle != 0 {
             h.hook_remove(handle);
         }
     }
-    ORIG_FN.store(0, Ordering::Release);
 }
 </pre>
 
 <p>Build with:</p>
 <pre>cargo build --release</pre>
 
+<p>You can also unit-test plugin logic offline without <code>ore.dll</code> using
+<code>ore_plugin_abi::test_support::MockHost</code>, plus SDK helpers such as
+<code>h.read_ptr_chain(base, &amp;[0x18, 0x10])</code>, <code>h.read_cstr(ptr, 512)</code>,
+<code>h.resolve_call_target(e8_addr)</code>, and <code>ore_plugin_abi::sdk::parse_ida_pattern</code>.</p>
+
 <a class="top" href="#">Top</a>
 <a name="tips">
-<h3>6. Usage notes &amp; best practices</h3>
+<h3>7. Usage notes &amp; best practices</h3>
 </a>
 
 <ul>
+  <li><b>Keep your <code>.ini</code> next to your DLL:</b> Query <code>ore.config.v1</code>
+  (<code>get_plugin_dir</code> / <code>plugin_dir()</code> and <code>read_ini_*</code>) so your plugin
+  reads configuration directly from the directory containing its own DLL rather than assuming
+  <code>plugins\</code> or <code>&lt;sider_dir&gt;\</code>.</li>
+  <li><b>Prefer <code>ore.hooks.v1</code> for short sites:</b> Use <code>midhook_install</code>
+  (minimum 5 bytes, full register/XMM context) or <code>callsite_hook_install</code> (5-byte
+  <code>E8</code> redirect) instead of hand-rolled assembly stubs or custom near-page allocators.</li>
   <li><b>Populate trampoline before hooking:</b> Pass the address of a global variable
   (such as <code>&amp;g_orig</code> or <code>ORIG_FN.as_ptr()</code>) as
-  <code>out_trampoline</code> to <code>hook_install</code> so it is already written before
-  game threads can enter your detour.</li>
-  <li><b>Install hooks once at init:</b> Scan patterns and call <code>hook_install</code> or
-  <code>mem_write</code> inside <code>ore_plugin_init</code>, and call
-  <code>hook_remove</code> inside <code>ore_plugin_shutdown</code>.</li>
+  <code>out_trampoline</code> to <code>hook_install</code> / <code>callsite_hook_install</code>
+  so it is already written before game threads can enter your detour.</li>
+  <li><b>Install hooks once at init:</b> Scan patterns and install hooks/patches inside
+  <code>ore_plugin_init</code>, and remove them inside <code>ore_plugin_shutdown</code>. Overlapping
+  sites are rejected automatically by the host.</li>
   <li><b>Validate large tables once:</b> If you read many fields from a contiguous game buffer,
   call <code>readable_len(base, expected_size)</code> once upfront instead of calling
   <code>mem_read</code> for every single integer in a tight loop.</li>
@@ -339,7 +436,7 @@ pub extern "C" fn ore_plugin_shutdown() {
 
 <a class="top" href="#">Top</a>
 <a name="status">
-<h3>7. Development status &amp; suggestions</h3>
+<h3>8. Development status &amp; suggestions</h3>
 </a>
 
 <div class="note">
