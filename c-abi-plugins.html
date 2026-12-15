@@ -244,9 +244,21 @@ validate both <code>out_size &gt;= sizeof(ExtTable)</code> and <code>ext-&gt;str
   <td>
     <ul>
       <li><code>get_plugin_dir(addr_in_module, out_buf, out_cap, out_written)</code> &mdash; resolves the UTF-8 directory containing the plugin DLL. Pass <code>addr_in_module = NULL</code> (<code>0</code> in Rust) inside <code>ore_plugin_init</code> to get the initializing DLL's directory, or pass any symbol address in your DLL at any time.</li>
-      <li><code>read_ini_str(ini_path, len, section, len, key, len, out_buf, cap, written)</code> &mdash; reads string key using Ore's quote-stripping INI parser.</li>
+      <li><code>read_ini_str(ini_path, len, section, len, key, len, out_buf, cap, written)</code> &mdash; reads string key using Ore's INI parser (strips optional UTF-8 BOM, unquoted inline <code>;</code>/<code>#</code> comments, and outer quotes, and matches section/key names case-insensitively).</li>
       <li><code>read_ini_bool(ini_path, len, section, len, key, len, default_val)</code> &mdash; parses <code>1/true/yes/on</code> vs <code>0/false/no/off</code>.</li>
       <li><code>read_ini_i64(ini_path, len, section, len, key, len, default_val)</code> &mdash; parses decimal or <code>0x</code> hex integers.</li>
+      <li><code>resolve_livecpk(rel_path, len, out_buf, cap, out_written)</code> &mdash; resolves a relative game asset path through LiveCPK rewrite, Lua <code>livecpk_get_filepath</code> providers, and configured <code>cpk.root</code> folders.</li>
+    </ul>
+  </td>
+</tr>
+<tr>
+  <td><code>"ore.lua.v1"</code><br><code>ORE_EXT_LUA_V1</code></td>
+  <td><code>OreLuaExtV1</code><br><code>host.lua_v1()</code></td>
+  <td>
+    <ul>
+      <li><code>register_fn(path_utf8, path_len, cb, user_data)</code> / <code>unregister(handle)</code> &mdash; publishes native callbacks at dot-separated Lua namespaces (e.g. <code>"body_hook.shirtless.set_mode"</code>) inside every Lua module's <code>_ENV</code> without raw <code>lua_State*</code> headers or FFI caves, surviving <code>Shift+R</code> reloads and rolling back automatically on shutdown.</li>
+      <li><code>argc(ctx)</code>, <code>arg_type(ctx, idx)</code>, <code>arg_bool</code>, <code>arg_i64</code>, <code>arg_f64</code>, <code>arg_str</code> &mdash; typed argument inspection using <code>ORE_LUA_TYPE_*</code> constants.</li>
+      <li><code>ret_nil</code>, <code>ret_bool</code>, <code>ret_i64</code>, <code>ret_f64</code>, <code>ret_str</code>, <code>ret_table_new</code>, <code>ret_table_set_*</code>, <code>set_error</code> &mdash; typed return values (including tables) and Lua error propagation.</li>
     </ul>
   </td>
 </tr>

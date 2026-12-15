@@ -72,6 +72,15 @@ typedef void (*OrePluginShutdownFn)(void);
 #define ORE_EXT_HOOKS_V1  "ore.hooks.v1"
 #define ORE_EXT_SCAN_V1   "ore.scan.v1"
 #define ORE_EXT_CONFIG_V1 "ore.config.v1"
+#define ORE_EXT_LUA_V1    "ore.lua.v1"
+
+#define ORE_LUA_TYPE_NIL    0u
+#define ORE_LUA_TYPE_BOOL   1u
+#define ORE_LUA_TYPE_INT    2u
+#define ORE_LUA_TYPE_NUMBER 3u
+#define ORE_LUA_TYPE_STRING 4u
+#define ORE_LUA_TYPE_TABLE  5u
+#define ORE_LUA_TYPE_OTHER  6u
 
 #define ORE_MIDHOOK_NONE        0u
 #define ORE_MIDHOOK_SKIP_STOLEN (1u << 0)
@@ -184,7 +193,66 @@ typedef struct OreConfigExtV1 {
         uint8_t *out_buf,
         size_t out_cap,
         size_t *out_written);
+    uint8_t (*resolve_livecpk)(
+        const uint8_t *rel_path,
+        size_t rel_path_len,
+        uint8_t *out_buf,
+        size_t out_cap,
+        size_t *out_written);
 } OreConfigExtV1;
+
+typedef struct OreLuaCallCtx OreLuaCallCtx;
+
+typedef uint8_t (*OreLuaFn)(OreLuaCallCtx *ctx, void *user_data);
+
+typedef struct OreLuaExtV1 {
+    uint32_t struct_size;
+    uint32_t _pad;
+    uint64_t (*register_fn)(
+        const uint8_t *path_utf8,
+        size_t path_len,
+        OreLuaFn cb,
+        void *user_data);
+    uint8_t (*unregister)(uint64_t handle);
+    size_t (*argc)(const OreLuaCallCtx *ctx);
+    uint32_t (*arg_type)(const OreLuaCallCtx *ctx, size_t idx);
+    uint8_t (*arg_bool)(const OreLuaCallCtx *ctx, size_t idx, uint8_t *out_val);
+    uint8_t (*arg_i64)(const OreLuaCallCtx *ctx, size_t idx, int64_t *out_val);
+    uint8_t (*arg_f64)(const OreLuaCallCtx *ctx, size_t idx, double *out_val);
+    uint8_t (*arg_str)(
+        const OreLuaCallCtx *ctx,
+        size_t idx,
+        const uint8_t **out_ptr,
+        size_t *out_len);
+    void (*ret_nil)(OreLuaCallCtx *ctx);
+    void (*ret_bool)(OreLuaCallCtx *ctx, uint8_t val);
+    void (*ret_i64)(OreLuaCallCtx *ctx, int64_t val);
+    void (*ret_f64)(OreLuaCallCtx *ctx, double val);
+    void (*ret_str)(OreLuaCallCtx *ctx, const uint8_t *ptr, size_t len);
+    void (*ret_table_new)(OreLuaCallCtx *ctx);
+    uint8_t (*ret_table_set_bool)(
+        OreLuaCallCtx *ctx,
+        const uint8_t *key,
+        size_t key_len,
+        uint8_t val);
+    uint8_t (*ret_table_set_i64)(
+        OreLuaCallCtx *ctx,
+        const uint8_t *key,
+        size_t key_len,
+        int64_t val);
+    uint8_t (*ret_table_set_f64)(
+        OreLuaCallCtx *ctx,
+        const uint8_t *key,
+        size_t key_len,
+        double val);
+    uint8_t (*ret_table_set_str)(
+        OreLuaCallCtx *ctx,
+        const uint8_t *key,
+        size_t key_len,
+        const uint8_t *val,
+        size_t val_len);
+    void (*set_error)(OreLuaCallCtx *ctx, const uint8_t *msg, size_t len);
+} OreLuaExtV1;
 
 #ifdef __cplusplus
 }
